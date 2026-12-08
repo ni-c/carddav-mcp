@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
      marker last in the file so the link definitions come along. -->
 <!-- #region changelog -->
 
-## [Unreleased]
+## [0.2.0] - 2026-12-08
 
 ### Changed
 
@@ -348,6 +348,7 @@ photos, on any server that speaks the standard.
   export that keeps the properties this server does not model — because an
   export that dropped them would be a backup that silently loses data.
 
+[0.2.0]: https://github.com/ni-c/carddav-mcp/releases/tag/v0.2.0
 [0.1.4]: https://github.com/ni-c/carddav-mcp/releases/tag/v0.1.4
 [0.1.3]: https://github.com/ni-c/carddav-mcp/releases/tag/v0.1.3
 [0.1.2]: https://github.com/ni-c/carddav-mcp/releases/tag/v0.1.2
