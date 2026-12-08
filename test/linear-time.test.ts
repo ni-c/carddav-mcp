@@ -7,7 +7,11 @@ import {
   resourceUrl,
   stripTrailingSlashes,
 } from '../src/books.js';
-import { decodeAddressData, parseMultiStatus } from '../src/dav-xml.js';
+import {
+  assertNoDoctype,
+  decodeAddressData,
+  parseMultiStatus,
+} from '../src/dav-xml.js';
 import { resourceNameOf } from '../src/entries.js';
 import { parseVCard, photoInfo } from '../src/vcard.js';
 import { ORIGIN, testConfig, USER } from './harness.js';
@@ -81,6 +85,24 @@ describe('runs in linear time', () => {
     // on a string whose length the server chooses.
     const openings = CDATA_OPEN.repeat(100_000);
     expect(timed(() => decodeAddressData(openings))).toBeLessThan(BUDGET_MS);
+  });
+
+  it.each([
+    ['CDATA openings', '<![CDATA['],
+    ['comment openings', '<!--'],
+    ['processing instructions', '<?'],
+    ['angle brackets', '<'],
+    ['unclosed quoted attributes', '<x a="'],
+    ['stop nodes', '<address-data>'],
+    ['closed stop nodes', '<address-data><![CDATA[a]]></address-data>'],
+    ['start tags', '<a>'],
+  ])('assertNoDoctype on a megabyte of %s', (_label, unit) => {
+    // The guard lexes the way the parser does, and every step of it is an
+    // `indexOf` or a sticky pattern, so each of these is one pass.
+    const xml = `<m>${unit.repeat(Math.ceil(1_000_000 / unit.length))}`;
+    expect(timed(() => assertNoDoctype(xml, 'a probe'))).toBeLessThan(
+      BUDGET_MS
+    );
   });
 
   it('decodeAddressData on half a megabyte of closed sections', () => {
