@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { XMLParser } from 'fast-xml-parser';
+
+import { readsDtd } from './dtd-probe.js';
 
 import {
   addressbookMultigetBody,
@@ -12,6 +15,7 @@ import {
   numberOf,
   parseDavError,
   parseMultiStatus,
+  PARSER_OPTIONS,
   privileges,
   propfindBody,
   resourceTypeHas,
@@ -188,6 +192,9 @@ describe('the packaging around a stop node', () => {
   });
 });
 
+const DTD = '<!DOCTYPE m [<!ENTITY e "EXPANDED">]>';
+const refused = (xml: string) => () => assertNoDoctype(xml, 'a probe');
+
 describe('assertNoDoctype', () => {
   it('refuses a DTD or an entity declaration', () => {
     expect(() => assertNoDoctype('<!DOCTYPE x>', 'a doc')).toThrow(/DOCTYPE/);
@@ -198,6 +205,142 @@ describe('assertNoDoctype', () => {
     expect(() =>
       assertNoDoctype('<?xml version="1.0"?><a/>', 'a')
     ).not.toThrow();
+  });
+
+  it.each([
+    ['in the prolog', `${DTD}<m>&e;</m>`],
+    ['inside the root element', `<m>${DTD}<x>&e;</x></m>`],
+    ['after a comment that holds a tag', `<!-- <a -->${DTD}<m>&e;</m>`],
+    [
+      'between comments that fake a CDATA section',
+      `<!-- <![CDATA[ -->${DTD}<!-- ]]> --><m>&e;</m>`,
+    ],
+    [
+      'between attribute values that fake a comment',
+      `<m><x a="<!--"/>${DTD}<y>&e;</y><z b="-->"/></m>`,
+    ],
+    [
+      'after the stop node it closed early',
+      `<m><address-data><x/></address-data>${DTD}<y>&e;</y></m>`,
+    ],
+    ['in lower case', '<!doctype m><m/>'],
+    [
+      'as the bare `<!D` the parser starts its DTD reader on',
+      '<!Dm [<!ENTITY e "x">]><m/>',
+    ],
+    ['with a name glued on', '<!DOCTYPEm><m/>'],
+    ['as an ENTITY with no DOCTYPE', '<m><!ENTITY e "x"></m>'],
+    ['after an unterminated comment', `<m><!-- ${DTD}</m>`],
+    ['after an unterminated CDATA section', `<m><![CDATA[ ${DTD}</m>`],
+    ['after an unterminated processing instruction', `<?pi ${DTD}<m/>`],
+    ['after an unterminated quote', `<m a="${DTD}<y/>`],
+    [
+      'after a stop node with markup inside',
+      `<m><address-data><?pi?></address-data><![CDATA[${DTD}]]></m>`,
+    ],
+    [
+      'after a stop node closed by another name',
+      `<m><address-data></x><![CDATA[${DTD}]]></address-data></m>`,
+    ],
+  ])('refuses a DTD %s', (_label, xml) => {
+    expect(refused(xml)).toThrow(/DOCTYPE or ENTITY/);
+  });
+
+  it.each([
+    ['a CDATA section', `<m><x><![CDATA[${DTD}]]></x></m>`],
+    ['a comment', `<m><!-- ${DTD} --></m>`],
+    ['a processing instruction', `<?pi ${DTD} ?><m/>`],
+    ['an attribute value', `<m a="<!DOCTYPE html>"/>`],
+    ['the `<![` section the parser skips', `<m><![X[ ${DTD} ]]></m>`],
+    [
+      'a CDATA stop node',
+      `<m><C:address-data><![CDATA[a]]]]><![CDATA[>${DTD}]]></C:address-data></m>`,
+    ],
+    [
+      'a CDATA stop node after an empty one',
+      `<m><address-data/><address-data><![CDATA[${DTD}]]></address-data></m>`,
+    ],
+  ])('leaves a DOCTYPE in %s alone', (_label, xml) => {
+    expect(refused(xml)).not.toThrow();
+  });
+
+  it('reads a mailbox.org listing whose card carries an HTML document', () => {
+    // Open-Xchange sends `address-data` as CDATA, so a NOTE holding an HTML
+    // document arrives as `<!DOCTYPE html>` in plain text. The guard used to
+    // refuse the whole REPORT over it (the same bug as ni-c/caldav-mcp#73).
+    const vcf = [
+      'BEGIN:VCARD',
+      'VERSION:3.0',
+      'FN:Ada',
+      'NOTE:<!DOCTYPE html><html><body>Hi</body></html>',
+      'END:VCARD',
+    ].join('\n');
+    const [entry] = parseMultiStatus(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<D:multistatus xmlns:D="DAV:"><D:response><D:href>/b/1.vcf</D:href><D:propstat><D:prop><D:getetag>"1"</D:getetag><card:address-data xmlns:card="urn:ietf:params:xml:ns:carddav"><![CDATA[${vcf}]]></card:address-data></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`,
+      'a REPORT'
+    );
+    expect(entry?.props['address-data']).toBe(vcf);
+  });
+
+  it('still lets the parser refuse what the scan stopped at', () => {
+    for (const xml of [
+      `<multistatus xmlns="DAV:"><!-- `,
+      `<multistatus xmlns="DAV:"><x><![CDATA[ `,
+    ]) {
+      expect(() => parseMultiStatus(xml, 'a REPORT')).toThrow(
+        /did not return parseable XML/
+      );
+    }
+  });
+});
+
+/**
+ * The parser behaviours the guard mirrors, each pinned with the expansion it
+ * leads to when entities are switched on. A parser update that changes one of
+ * them fails here, by name, before the property test has to find it.
+ */
+describe('how fast-xml-parser lexes, as far as the guard relies on it', () => {
+  const reading = new XMLParser({ ...PARSER_OPTIONS, processEntities: true });
+  const expands = (xml: string): boolean =>
+    JSON.stringify(reading.parse(xml)).includes('EXPANDED');
+
+  it.each([
+    ['reads a DTD inside the root element', `<m>${DTD}<x>&e;</x></m>`, true],
+    [
+      'reads `<!D` followed by OCTYPE and anything',
+      '<!DOCTYPEm [<!ENTITY e "EXPANDED">]><m>&e;</m>',
+      true,
+    ],
+    [
+      'skips quoted values in a start tag',
+      `<m><x a="<!--"/>${DTD}<y>&e;</y><z b="-->"/></m>`,
+      true,
+    ],
+    [
+      'skips quoted values in a processing instruction',
+      `<?pi "?>${DTD}" ?><m>&e;</m>`,
+      false,
+    ],
+    ['treats any `<![` as CDATA', `<m><![X[ ${DTD} ]]>&e;</m>`, false],
+    ['skips a comment', `<!-- ${DTD} --><m>&e;</m>`, false],
+    [
+      // Start tags skip quoted values, closing tags do not. Were closing tags
+      // to learn quotes, this DTD would come out of its CDATA section.
+      'ends a closing tag at its first `>`, quotes or not',
+      `<m><x></x a="><![CDATA[">${DTD}]]><y>&e;</y></m>`,
+      false,
+    ],
+    [
+      'skips CDATA inside a stop node',
+      `<m><address-data><![CDATA[</address-data>${DTD}]]></address-data><x>&e;</x></m>`,
+      false,
+    ],
+  ])('%s', (_label, xml, reads) => {
+    expect(readsDtd(xml)).toBe(reads);
+    // Where the reader is reached, entity processing is all that stands
+    // between the document and the expansion the guard exists to prevent.
+    if (reads) expect(expands(xml)).toBe(true);
   });
 });
 

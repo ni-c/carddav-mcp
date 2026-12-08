@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Require Node.js 24 or newer. CI tests the latest 24 and 26 LTS releases; Node 22 is no longer supported.
 
+### Fixed
+
+- An address book served as CDATA, as Open-Xchange (mailbox.org) does, was
+  refused whole when one card's text contained `<!DOCTYPE`, for instance a NOTE
+  holding an HTML document. The DOCTYPE guard searched the raw response, text
+  included; it now skips what the XML parser skips — CDATA sections, comments,
+  processing instructions, quoted values — and still refuses every declaration
+  the parser would read. Servers that escape the text instead see no change.
+  The same bug was reported against caldav-mcp (ni-c/caldav-mcp#73).
+
 ## [0.1.4] - 2026-10-22
 
 ### Fixed

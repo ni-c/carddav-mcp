@@ -10,6 +10,7 @@ import { decodeAddressData } from '../src/dav-xml.js';
 import { AddressBookNotAllowedError, ToolInputError } from '../src/errors.js';
 import { redactUnparsedUrl, redactUrlCredentials } from '../src/redact.js';
 import { resourceNameFor } from '../src/vcard.js';
+import { passesGuard, readsDtd } from './dtd-probe.js';
 
 /**
  * Properties, as opposed to the examples in the other files.
@@ -286,6 +287,141 @@ describe('a CDATA section carries any text a server puts in it', () => {
       fc.property(fc.string({ unit: 'binary' }), (value) => {
         expect(() => decodeAddressData(value)).not.toThrow();
       }),
+      RUNS
+    );
+  });
+});
+
+/**
+ * The DOCTYPE guard against the parser it guards.
+ *
+ * The guard skips what fast-xml-parser skips, so the property is stated in the
+ * parser's terms: whatever the guard lets through, the parser must not read a
+ * DTD in. "Reads a DTD" is observed rather than inferred: `test/dtd-probe.ts`
+ * counts every call into the parser's DTD reader. An earlier version guessed
+ * from error messages and flagged the parser quoting `<!DOCTYPE` back as
+ * context for an unclosed tag, which reads nothing.
+ * The documents are built from the fragments the guard's lexing turns on, so
+ * the shapes that could part the two readings come up often.
+ *
+ * For a long run: `DOCTYPE_RUNS=3000000 npx vitest run test/property.test.ts
+ * -t "DOCTYPE guard" --testTimeout=0` (about 20 s; green at that size).
+ */
+describe('the DOCTYPE guard lets through nothing the parser reads as a DTD', () => {
+  const FRAGMENTS = [
+    '<!DOCTYPE m [<!ENTITY e "x">]>',
+    '<!DOCTYPE html>',
+    '<!D',
+    '<!d',
+    '<!ENTITY e "x">',
+    '<!--',
+    '-->',
+    '<![CDATA[',
+    '<![',
+    ']]>',
+    ']]]]><![CDATA[>',
+    '<?',
+    '?>',
+    '<?xml version="1.0"?>',
+    '"',
+    "'",
+    '<',
+    '>',
+    '</',
+    '/>',
+    '<m>',
+    '</m>',
+    '<x a="',
+    '">',
+    '<C:address-data>',
+    '</C:address-data>',
+    '<address-data>',
+    '</address-data>',
+    '<address-data/>',
+    '<ADDRESS-DATA>',
+    '<multistatus xmlns="DAV:">',
+    '</multistatus>',
+    '&e;',
+    'text',
+    ' ',
+    '\n',
+    '\t',
+    '\r',
+    '\r\n',
+    '</address-data >',
+    '<address-data/ >',
+    '<a:b:address-data>',
+    '<!x',
+    '<!-',
+    '!',
+    '-',
+    '[',
+    ']',
+    '?',
+    '/',
+    ':',
+  ];
+
+  it('observes a DTD where there is one', () => {
+    expect(readsDtd('<!DOCTYPE m [<!ENTITY e "x">]><m/>')).toBe(true);
+    expect(readsDtd('<m><!DOCTYPE m><x/></m>')).toBe(true);
+    expect(readsDtd('<m><![CDATA[<!DOCTYPE m>]]></m>')).toBe(false);
+  });
+
+  it('holds for documents built from the fragments that matter', () => {
+    const runs = Number(process.env.DOCTYPE_RUNS ?? 5_000);
+    fc.assert(
+      fc.property(
+        fc.array(fc.constantFrom(...FRAGMENTS), { maxLength: 24 }),
+        (parts) => {
+          const xml = parts.join('');
+          if (passesGuard(xml)) expect(readsDtd(xml)).toBe(false);
+        }
+      ),
+      { numRuns: runs }
+    );
+  });
+
+  it('holds for a declaration hidden among those fragments', () => {
+    // Every document here carries a declaration, so each one the guard lets
+    // through is a hiding attempt checked against the parser. Most are
+    // refused; the count below keeps the property from passing on none.
+    const runs = Number(process.env.DOCTYPE_RUNS ?? 5_000);
+    const parts = fc.array(fc.constantFrom(...FRAGMENTS), { maxLength: 16 });
+    let checked = 0;
+    fc.assert(
+      fc.property(
+        parts,
+        fc.constantFrom(
+          '<!DOCTYPE m [<!ENTITY e "x">]>',
+          '<!DOCTYPE html>',
+          '<!D',
+          '<!Dx>',
+          '<!ENTITY e "x">'
+        ),
+        parts,
+        (before, declaration, after) => {
+          const xml = `${before.join('')}${declaration}${after.join('')}`;
+          if (!passesGuard(xml)) return;
+          checked += 1;
+          expect(readsDtd(xml)).toBe(false);
+        }
+      ),
+      { numRuns: runs }
+    );
+    expect(checked).toBeGreaterThan(runs / 100);
+  });
+
+  it('holds for arbitrary text around a DTD', () => {
+    fc.assert(
+      fc.property(
+        fc.string({ unit: 'binary-ascii', maxLength: 40 }),
+        fc.string({ unit: 'binary-ascii', maxLength: 40 }),
+        (before, after) => {
+          const xml = `${before}<!DOCTYPE m [<!ENTITY e "x">]>${after}`;
+          if (passesGuard(xml)) expect(readsDtd(xml)).toBe(false);
+        }
+      ),
       RUNS
     );
   });

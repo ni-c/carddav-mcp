@@ -307,6 +307,28 @@ describe('list_contacts', () => {
     expect((data.notes as string[]).join(' ')).not.toMatch(/could not be/);
   });
 
+  it('reads a CDATA book whose card carries an HTML document', async () => {
+    // A NOTE holding an HTML document arrives as `<!DOCTYPE html>` in plain
+    // text when the server sends CDATA, and the DOCTYPE guard used to refuse
+    // the whole REPORT over it (ni-c/caldav-mcp#73 is the same bug).
+    await open({ addressData: 'cdata' });
+    fake.seed(
+      'work',
+      'html.vcf',
+      vcard({
+        UID: 'uid-html',
+        FN: 'Hedy Lamarr',
+        NOTE: '<!DOCTYPE html><html><body>Inventor</body></html>',
+      })
+    );
+    const data = dataOf(await call(session, 'list_contacts'));
+    expect(
+      (data.contacts as Record<string, unknown>[]).map(
+        (contact) => contact.formatted_name
+      )
+    ).toEqual(['Ada Lovelace', 'Grace Hopper', 'Hedy Lamarr']);
+  });
+
   it('refuses a book outside the fence rather than saying it is missing', async () => {
     await open({}, { addressBooks: ['work'] });
     const result = await call(session, 'list_contacts', {
